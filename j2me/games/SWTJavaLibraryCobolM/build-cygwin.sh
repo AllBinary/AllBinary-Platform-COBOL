@@ -123,10 +123,22 @@ failed=""
 # A dependency file can call a function of an optional dependency of that dependency (not transitive like Java), so
 # only this project's files and the runtime must compile. The dependency files are not compiled at all: their errors
 # do not count and nothing links the objects (jrepository.cpy already declares their functions for this project)
-for file in $files; do
-    if [ "${file%.cob}" = "$file" ] && ! echo "$own" | grep -qxF "$file"; then
-        continue
-    fi
+# Each file is compiled by compile_one (one cobc per part); the files are independent (each has jrepository.cpy and its
+# own object name), so up to COBOL_COMPILE_JOBS of them (default the processor count up to 8; 1 = one at a time) run at
+# once. Each file's result is kept and reported afterwards in the file order, as the serial loop did.
+compile_one() {
+    local file="$1"
+    local result="$2"
+    local compile_file
+    local base
+    local units
+    local parts
+    local prefix
+    local output=""
+    local status=0
+    local part_number=0
+    local part
+    local part_output
     # cobc takes a module name from the file base name, which can have at most 31 characters
     # (MachineAccessControlAddressInterface), so a longer one is compiled from a short copy in the same folder
     compile_file="$file"
@@ -150,9 +162,6 @@ for file in $files; do
         ' "$compile_file"
         parts="$(ls "$prefix"*."${base##*.}")"
     fi
-    output=""
-    status=0
-    part_number=0
     for part in $parts; do
         part_number=$((part_number + 1))
         if ! part_output="$("$compiler" "${compiler_flags[@]}" -c -o "$object_path/$(echo "$file" | tr '/.' '__')_$part_number.o" "$part" 2>&1)"; then
@@ -160,8 +169,38 @@ for file in $files; do
             output="$output$part_output"$'\n'
         fi
     done
+    printf '%s' "$output" > "$result.out"
+    echo "$status" > "$result.status"
+}
+
+compile_jobs="${COBOL_COMPILE_JOBS:-$(nproc 2> /dev/null || echo 1)}"
+[ "$compile_jobs" -gt 8 ] 2> /dev/null && compile_jobs=8
+[ "$compile_jobs" -ge 1 ] 2> /dev/null || compile_jobs=1
+result_dir="$object_dir/jresults"
+rm -rf "$result_dir"
+mkdir -p "$result_dir"
+compiled=()
+running=0
+for file in $files; do
+    if [ "${file%.cob}" = "$file" ] && ! echo "$own" | grep -qxF "$file"; then
+        continue
+    fi
+    index="${#compiled[@]}"
+    compiled+=("$file")
+    compile_one "$file" "$result_dir/$index" &
+    running=$((running + 1))
+    if [ "$running" -ge "$compile_jobs" ]; then
+        wait -n 2> /dev/null || wait
+        running=$((running - 1))
+    fi
+done
+wait
+for index in "${!compiled[@]}"; do
+    file="${compiled[$index]}"
+    status="$(cat "$result_dir/$index.status" 2> /dev/null || echo 1)"
     if [ "$status" != "0" ]; then
         if [ "${file%.cob}" != "$file" ] || echo "$own" | grep -qxF "$file"; then
+            output="$(cat "$result_dir/$index.out" 2> /dev/null)"$'\n'
             echo "== $file"
             echo "$output" | head -40
             failed="$failed $file"
