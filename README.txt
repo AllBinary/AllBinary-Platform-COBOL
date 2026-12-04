@@ -1,4 +1,4 @@
-                             AllBinary Platform COBOL
+                             AllBinary Platform Common Business-Oriented Language (COBOL)
 
 What is it?
 
